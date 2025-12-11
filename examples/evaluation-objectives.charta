@@ -1,0 +1,390 @@
+module permit_processing_evaluation
+
+context: "Process environmental permit applications with evaluation against policy objectives to close the loop between rules and intended outcomes."
+
+intent:
+  goal: "Ensure permit processing rules achieve their intended policy objectives: reduce processing time while maintaining decision quality."
+
+constraints:
+  data_privacy:
+    jurisdiction: "AU"
+    pii_handling: "mask before model access"
+  quality:
+    min_evaluation_confidence: 0.90
+    require_human_approval_for_parameter_changes: true
+
+// ============================================================================
+// OBJECTIVES
+// ============================================================================
+
+objective reduce_processing_time:
+  description: "Reduce average processing time for permit applications to under 30 days"
+  linked_to: [
+    "EnvironmentalAct202X.Section42",
+    "ServiceDeliveryPolicy2024.Objective3"
+  ]
+  realised_by: [
+    "rule: EligibilityRules",
+    "rule: ProcessingWorkflow",
+    "coil: auto_approval_enabled"
+  ]
+  target:
+    metric: "average_processing_time"
+    threshold: 30  # days
+    direction: "decrease"
+  measurement_period: "quarterly"
+  evaluation_method: "direct_measurement"
+
+objective maintain_decision_quality:
+  description: "Maintain decision quality score above 0.85"
+  linked_to: [
+    "QualityFramework2024.Standard2",
+    "EnvironmentalAct202X.Section42"
+  ]
+  realised_by: [
+    "rule: EligibilityRules",
+    "checkpoint: HighImpactDecision"
+  ]
+  target:
+    metric: "decision_quality_score"
+    threshold: 0.85
+    direction: "maintain"
+  measurement_period: "monthly"
+  evaluation_method: "evidence_based"
+
+objective increase_accessibility:
+  description: "Increase accessibility of permit services to remote communities to 85%"
+  linked_to: "ServiceDeliveryPolicy2024.Objective1"
+  realised_by: [
+    "rule: RemoteApplicationRules",
+    "coil: remote_processing_enabled"
+  ]
+  target:
+    metric: "remote_access_rate"
+    threshold: 0.85  # 85% of remote applications processed
+    direction: "increase"
+  measurement_period: "monthly"
+  evaluation_method: "survey_analysis"
+
+// ============================================================================
+// OUTCOME MEASUREMENTS
+// ============================================================================
+
+// Outcome signals (evidence-typed to capture uncertainty)
+signal avg_processing_time: Evidence[Numeric]
+signal decision_quality_score: Evidence[Float]
+signal remote_access_rate: Evidence[Numeric]
+
+// Control signals
+signal application_received(application_id)
+signal decision_made(application_id)
+signal measurement_period_complete(period_type)
+
+// Measurement blocks
+block MeasureProcessingTime:
+  inputs:
+    applications: list[Application]
+    period_start: Time
+    period_end: Time
+  outputs:
+    avg_time: Evidence[Numeric]
+  effect: IO
+  implementation:
+    durations = [
+      calculate_duration(a.received_date, a.decision_date)
+      for a in applications
+      if period_start <= a.decision_date <= period_end
+    ]
+    avg_time = Evidence(
+      value=mean(durations),
+      confidence=1.0,  // Direct measurement - high confidence
+      source="system_metrics",
+      evidence_type="direct_measurement"
+    )
+
+block AssessDecisionQuality:
+  inputs:
+    decisions: list[Decision]
+    reviews: list[Review]
+    appeals: list[Appeal]
+  outputs:
+    quality: Evidence[Float]
+  effect: Agent["llm.medium"]
+  implementation:
+    // Use LLM to assess decision quality based on reviews and appeals
+    raw_score = model.assess_quality(
+      decisions=decisions,
+      reviews=reviews,
+      appeals=appeals
+    )
+    quality = NormalizeEvidence(
+      raw=raw_score,
+      source="LLM",
+      evidence_type="quality_assessment",
+      confidence=0.88  // LLM assessment has some uncertainty
+    )
+
+block SurveyRemoteAccess:
+  inputs:
+    survey_data: SurveyResults
+    application_data: list[Application]
+  outputs:
+    access_rate: Evidence[Numeric]
+  effect: Agent["llm.medium"]
+  implementation:
+    // Analyse survey data to determine remote access rate
+    raw_rate = model.analyse_remote_access(
+      survey=survey_data,
+      applications=application_data
+    )
+    access_rate = NormalizeEvidence(
+      raw=raw_rate,
+      source="LLM",
+      evidence_type="survey_analysis",
+      confidence=0.82  // Survey analysis has uncertainty
+    )
+
+// ============================================================================
+// EVALUATION
+// ============================================================================
+
+// Evaluation result type
+type EvaluationResult:
+  objective_id: ObjectiveId
+  outcome_value: Evidence[T]
+  target_value: T
+  achieved: bool
+  confidence: float
+  evidence: list[Evidence[T]]
+  timestamp: Time
+  period: TimeRange
+  linked_rules: list[RuleRef]
+
+// Evaluation signals
+signal processing_time_evaluation: Evidence[EvaluationResult]
+signal quality_evaluation: Evidence[EvaluationResult]
+signal accessibility_evaluation: Evidence[EvaluationResult]
+
+signal objective_achieved(objective_id)
+signal objective_not_achieved(objective_id)
+signal evaluation_confidence_low(objective_id)
+signal requires_evaluation_review(objective_id)
+
+// Evaluation block
+block EvaluateObjective:
+  inputs:
+    objective: Objective
+    outcome: Evidence[T]
+    measurement_period: TimeRange
+  outputs:
+    evaluation: EvaluationResult
+  effect: Pure
+  implementation:
+    // Compare outcome to target
+    achieved = compare(
+      outcome.value,
+      objective.target.threshold,
+      objective.target.direction
+    )
+    
+    evaluation = EvaluationResult(
+      objective_id=objective.id,
+      outcome_value=outcome,
+      target_value=objective.target.threshold,
+      achieved=achieved,
+      confidence=outcome.confidence,  // Inherit from outcome evidence
+      linked_rules=objective.realised_by
+    )
+
+// Evidence-wrapped evaluation
+block EvaluateWithEvidence:
+  inputs:
+    outcome: Evidence[Numeric]
+    objective: Objective
+  outputs:
+    evaluation: Evidence[EvaluationResult]
+  effect: Pure
+  implementation:
+    base_evaluation = EvaluateObjective(
+      objective=objective,
+      outcome=outcome,
+      measurement_period=current_period()
+    )
+    // Evaluation confidence depends on outcome confidence
+    evaluation = Evidence(
+      value=base_evaluation,
+      confidence=outcome.confidence,
+      source="evaluation_engine",
+      evidence_type="objective_evaluation"
+    )
+
+// Network: Continuous evaluation
+network ContinuousEvaluation:
+  wires:
+    application_data -> MeasureProcessingTime.applications
+    MeasureProcessingTime.avg_time -> EvaluateWithEvidence.outcome
+    objective_reduce_processing_time -> EvaluateWithEvidence.objective
+    decision_data -> AssessDecisionQuality.decisions
+    AssessDecisionQuality.quality -> EvaluateWithEvidence.outcome
+    objective_maintain_decision_quality -> EvaluateWithEvidence.objective
+  outputs:
+    processing_eval = EvaluateWithEvidence.evaluation
+    quality_eval = EvaluateWithEvidence.evaluation
+
+// ============================================================================
+// CONTROL BASED ON EVALUATION
+// ============================================================================
+
+// Coils for feedback control
+coil adjust_processing_workflow
+coil adjust_quality_thresholds
+coil continue_current_approach
+coil escalate_policy_review
+coil require_evaluation_review(objective_id)
+
+// Rungs: Gate rule execution based on evaluation
+rung gate_on_processing_evaluation:
+  when NO objective_achieved("reduce_processing_time")
+    AND processing_time_evaluation.confidence >= 0.90
+  then energise adjust_processing_workflow
+else
+  when NO evaluation_confidence_low("reduce_processing_time")
+  then energise require_evaluation_review("reduce_processing_time")
+  then escalate human_review("evaluation_uncertainty")
+
+rung gate_on_quality_evaluation:
+  when NO objective_not_achieved("maintain_decision_quality")
+    AND quality_evaluation.confidence >= 0.90
+  then energise adjust_quality_thresholds
+else
+  when NO objective_achieved("maintain_decision_quality")
+    AND quality_evaluation.confidence >= 0.90
+  then energise continue_current_approach
+
+// Feedback control: Adjust parameters based on evaluation
+signal processing_time_target: Numeric  // Adjustable parameter
+signal auto_approval_threshold: Float
+
+rung feedback_control_processing:
+  when NO objective_not_achieved("reduce_processing_time")
+    AND processing_time_evaluation.confidence >= 0.90
+    AND avg_processing_time.value > processing_time_target
+  then energise adjust_processing_workflow
+  then update_parameter(
+    "auto_approval_threshold",
+    value=auto_approval_threshold * 1.05  // Increase by 5%
+  )
+
+rung feedback_control_quality:
+  when NO objective_not_achieved("maintain_decision_quality")
+    AND quality_evaluation.confidence >= 0.90
+    AND decision_quality_score.value < 0.85
+  then energise adjust_quality_thresholds
+  then update_parameter(
+    "min_review_confidence",
+    value=min_review_confidence * 1.10  // Increase by 10%
+  )
+
+// Safety gate: Require human approval for parameter changes
+checkpoint ParameterAdjustment(parameter_name):
+  require: human_approval_for(parameter_name)
+  triggers:
+    - adjust_processing_workflow
+    - adjust_quality_thresholds
+    - parameter_change_magnitude > 0.10  // More than 10% change
+  timeout: 7d
+  escalate_to: "policy_team"
+
+// ============================================================================
+// MULTI-OBJECTIVE EVALUATION
+// ============================================================================
+
+// Evaluate all objectives together
+signal all_objectives_met: Bool
+signal trade_off_detected: Bool
+
+rung evaluate_all_objectives:
+  when NO objective_achieved("reduce_processing_time")
+    AND NO objective_achieved("maintain_decision_quality")
+    AND NO objective_achieved("increase_accessibility")
+  then energise all_objectives_met
+else
+  when NO objective_achieved("reduce_processing_time")
+    AND NO objective_not_achieved("maintain_decision_quality")
+  then energise trade_off_detected
+  then escalate policy_review("objectives_conflict")
+
+// Policy effectiveness assessment
+signal policy_effective: Evidence[Bool]
+
+block AssessPolicyEffectiveness:
+  inputs:
+    evaluations: list[Evidence[EvaluationResult]]
+  outputs:
+    effective: Evidence[Bool]
+  effect: Pure
+  implementation:
+    achieved_count = count(
+      [e.value.achieved for e in evaluations],
+      lambda x: x == true
+    )
+    achievement_rate = achieved_count / len(evaluations)
+    min_confidence = min([e.confidence for e in evaluations])
+    
+    effective = Evidence(
+      value=achievement_rate >= 0.80,  // 80% of objectives met
+      confidence=min_confidence,
+      source="evaluation_aggregator",
+      evidence_type="policy_effectiveness"
+    )
+
+// Gate policy continuation on effectiveness
+rung gate_policy_continuation:
+  when NO policy_effective
+    AND policy_effective.confidence >= 0.90
+  then energise continue_current_approach
+else
+  when NC policy_effective
+    AND policy_effective.confidence >= 0.90
+  then energise escalate_policy_review
+
+// ============================================================================
+// TRIGGERING EVALUATION
+// ============================================================================
+
+rung trigger_quarterly_evaluation:
+  when NO measurement_period_complete("quarterly")
+    AND NC evaluation_pending("reduce_processing_time")
+  then energise run_evaluation("reduce_processing_time")
+
+rung trigger_monthly_evaluation:
+  when NO measurement_period_complete("monthly")
+    AND NC evaluation_pending("maintain_decision_quality")
+  then energise run_evaluation("maintain_decision_quality")
+  then energise run_evaluation("increase_accessibility")
+
+// ============================================================================
+// EXPLANATION AND GOVERNANCE
+// ============================================================================
+
+// Include evaluation in explanations
+block MakeExplanation:
+  inputs:
+    decision: Decision
+    evaluation: Evidence[EvaluationResult]
+  outputs:
+    explanation: Explanation
+  effect: Explain
+  implementation:
+    explanation = generate_explanation(
+      decision=decision,
+      evaluation=evaluation,
+      shows_objective_achievement=true
+    )
+
+// Evaluation evidence for contestability
+rung mark_evaluation_contested:
+  when NO evaluation_contested(evaluation_id)
+    AND NO contest_window_open(evaluation_id)
+  then energise evaluation_under_review(evaluation_id)
+  then start_timer EvaluationContestWindow(evaluation_id, preset=30d)

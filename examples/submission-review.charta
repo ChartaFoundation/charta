@@ -1,0 +1,294 @@
+module review_submissions_ai
+
+context: "Assist analysts to review public submissions on environmental regulations, highlighting key risks, themes, and outliers."
+
+intent:
+  goal: "Summarise each submission, classify by theme, and flag potential risks for human review within 10 minutes of receipt."
+
+constraints:
+  data_privacy:
+    jurisdiction: "AU"
+    pii_handling: "mask before model access"
+  quality:
+    min_precision: 0.85
+    min_recall: 0.75
+  cost:
+    max_cost_per_submission: "$0.02"
+    preferred_model: "llm.small"
+    fallback_model: "llm.tiny"
+
+actors:
+  agent summariser
+  agent classifier
+  agent risk_screener
+  tool mcp.hansard
+  tool mcp.knowledge_base("policy_guidelines_v3")
+
+// Signals from the world
+signal submission_received(submission_id)
+signal system_ok
+signal governance_ok
+signal cost_within_limit
+signal pii_protected
+signal compliance_ok
+
+// Coils controlling behaviour
+coil allow_review(submission_id)
+coil require_human_escalation(submission_id)
+coil start_pipeline(submission_id)
+coil allow_model_call
+coil send_info_request(submission_id)
+coil notify_applicant(decision_id)
+coil allow_notify_user(decision_id)
+
+// Agent declarations
+agent summariser:
+  profile: "llm.medium"
+  trust_level: "bounded"
+  memory:
+    scope: "task"
+    retain_for: "24h"
+  capabilities:
+    accepts: submission(text)
+    yields: summary(text), key_points(list[text])
+
+agent classifier:
+  profile: "llm.small"
+  trust_level: "bounded"
+  memory:
+    scope: "session"
+    retain_for: "7d"
+  capabilities:
+    accepts: summary(text)
+    yields: themes(list[label]), sentiment(label)
+
+agent risk_screener:
+  profile: "hybrid"
+  trust_level: "guarded"
+  memory:
+    scope: "project"
+    retain_for: "90d"
+  governance:
+    require_human_review_if: decision_risk_score >= 0.4
+  capabilities:
+    accepts: summary(text), themes(list[label])
+    yields: risk_flags(list[label]), decision_risk_score(float)
+
+// Tool declarations
+tool mcp.hansard:
+  uses_profile: "retrieval"
+  provides:
+    search_speeches(query:text) -> list[speech]
+    get_bill(bill_id:text) -> bill
+
+tool mcp.knowledge_base("policy_guidelines_v3"):
+  provides:
+    lookup_policy(topic:text) -> policy_section
+
+// Type declarations
+type submission(text):
+  origin: "external_user"
+  sensitivity: "high"
+  contains:
+    pii: true
+  allowed_uses:
+    - "summarisation"
+    - "classification"
+  forbidden_uses:
+    - "model_training"
+    - "marketing"
+
+type summary(text):
+  derived_from: submission
+  sensitivity: "medium"
+  must_preserve:
+    - "core meaning"
+    - "risk-related statements"
+  may_omit:
+    - "greetings"
+    - "personal anecdotes not related to policy"
+
+type risk_flags(list[text]):
+  semantics: "policy_risk_labels"
+  governance:
+    audit_log: true
+    retention: "7y"
+
+// Block definitions
+block Summariser:
+  inputs:
+    s: submission
+  outputs:
+    summary: summary_text
+  internals:
+    cache: memory(task, retain_for="24h")
+  implementation:
+    summary = model.profile("llm.medium").summarise(s.text)
+  effect: Agent["llm.medium"]
+
+block Classifier:
+  inputs:
+    summary: summary_text
+  outputs:
+    themes: list[label]
+    sentiment: label
+  implementation:
+    themes, sentiment = model.profile("llm.small").classify(summary)
+  effect: Agent["llm.small"]
+
+block RiskScreener:
+  inputs:
+    summary: summary_text
+    themes: list[label]
+  outputs:
+    risk_score: float
+    flags: list[label]
+  internals:
+    ruleset: "risk_rules_v3"
+  implementation:
+    risk_score, flags = ruleset.apply(summary, themes)
+  effect: Ruleset["risk_rules_v3"]
+
+block MakeExplanation:
+  inputs:
+    raw_inputs: submission
+    intermediate_signals: summary, themes, sentiment
+    outputs: risk_score, flags
+  outputs:
+    explanation: Explanation
+  implementation:
+    explanation = generate_explanation(raw_inputs, intermediate_signals, outputs)
+  effect: Explain
+
+// Network definition
+network SubmissionReview:
+  wires:
+    s -> Summariser.s
+    Summariser.summary -> Classifier.summary
+    Summariser.summary -> RiskScreener.summary
+    Classifier.themes -> RiskScreener.themes
+    Summariser.summary -> MakeExplanation.intermediate_signals
+    Classifier.themes -> MakeExplanation.intermediate_signals
+    RiskScreener.risk_score -> MakeExplanation.outputs
+    RiskScreener.flags -> MakeExplanation.outputs
+  outputs:
+    summary = Summariser.summary
+    themes = Classifier.themes
+    sentiment = Classifier.sentiment
+    risk_score = RiskScreener.risk_score
+    risk_flags = RiskScreener.flags
+    explanation = MakeExplanation.explanation
+
+// Event declaration
+event new_submission:
+  payload: submission
+  source: "inbound_api"
+  frequency: "continuous"
+
+// Pipeline definition
+pipeline standard_review:
+  on new_submission as s:
+    step mask_pii:
+      ensure s.sensitivity == "high"
+      s_masked = apply_policy_mask(s)
+    
+    step summarise_and_classify:
+      ensure cost.within(max_cost_per_submission)
+      sum = summariser(s_masked).summary
+      cls = classifier(sum)
+    
+    step screen_risks:
+      bundle = risk_screener(sum, cls.themes)
+      if bundle.decision_risk_score >= 0.4:
+        route_to "human_queue"
+      else:
+        route_to "auto_notify"
+    
+    step archive:
+      store snapshot of { s, sum, cls, bundle } for "7y"
+      forget s raw after "30d"
+
+// Governance interlock
+rung governance_interlock:
+  when NO compliance_ok AND NO pii_protected
+  then energise governance_ok
+  else de_energise governance_ok
+
+// Safety gate for model calls
+rung allow_ai_calls:
+  when NO governance_ok AND NC hazard_detected
+  then energise allow_model_call
+  else de_energise allow_model_call
+
+// Start review rung
+rung start_review:
+  when NO submission_received(submission_id) 
+    AND NO system_ok 
+    AND NO governance_ok 
+    AND NO cost_within_limit
+  then energise allow_review(submission_id)
+  then energise start_pipeline(submission_id)
+
+// Safety escalation
+rung safety_escalation:
+  when NOT governance_ok 
+    OR RiskScreener.risk_score(submission_id) >= 0.4
+  then energise require_human_escalation(submission_id)
+
+// Explanation gate
+signal explanation_available(decision_id)
+signal explanation_requested(decision_id)
+
+rung explanation_gate:
+  when NO explanation_available(decision_id)
+  then de_energise allow_notify_user(decision_id)
+
+rung notify_ok:
+  when NO explanation_available(decision_id) 
+    AND NO governance_ok
+  then energise allow_notify_user(decision_id)
+
+// Checkpoint for high-impact decisions
+checkpoint HighImpactDecision(decision_id):
+  require: human_review_for(decision_id)
+  timeout: 48h
+  escalate_to: "team_lead"
+
+// Contestability
+signal contest_window_open(decision_id)
+signal contest_raised(contest_id)
+signal override_applied(decision_id)
+
+coil decision_proposed(decision_id)
+coil decision_active(decision_id)
+coil decision_contested(decision_id)
+coil decision_overridden(decision_id)
+coil appeal_right_available(decision_id)
+
+rung open_appeal_window:
+  when NO high_impact_decision(decision_id)
+  then energise appeal_right_available(decision_id)
+  start_timer AppealTimer(decision_id, preset=28d)
+
+rung close_appeal_window:
+  when NO AppealTimer.expired(decision_id)
+  then de_energise appeal_right_available(decision_id)
+
+// Budget and cost governance
+budget:
+  global:
+    max_monthly_cost: "$500"
+  per_unit:
+    submission:
+      max_cost: "$0.02"
+      preferred_model: "llm.small"
+      fallback_model: "llm.tiny"
+
+policy cost_aware_execution:
+  when budget.per_unit.submission.max_cost is exceeded:
+    prefer:
+      - "llm.tiny"
+      - "cached_summary_if_recent(30d)"
+    require:
+      log_event "cost_ceiling_adjusted"
+

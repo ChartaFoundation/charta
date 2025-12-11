@@ -1,0 +1,883 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Charta Intermediate Representation Schema",
+  "description": "Machine-readable program representation for Charta",
+  "type": "object",
+  "required": ["version", "module"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "IR schema version",
+      "example": "0.1.0"
+    },
+    "module": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Module name"
+        },
+        "context": {
+          "type": "string",
+          "description": "What this module is about"
+        },
+        "intent": {
+          "type": "object",
+          "properties": {
+            "goal": {
+              "type": "string",
+              "description": "What outcome is wanted"
+            }
+          }
+        },
+        "constraints": {
+          "type": "object",
+          "description": "What must hold true",
+          "properties": {
+            "data_privacy": {
+              "type": "object",
+              "properties": {
+                "jurisdiction": { "type": "string" },
+                "pii_handling": { "type": "string" }
+              }
+            },
+            "quality": {
+              "type": "object",
+              "properties": {
+                "min_precision": { "type": "number" },
+                "min_recall": { "type": "number" }
+              }
+            },
+            "cost": {
+              "type": "object",
+              "properties": {
+                "max_cost_per_submission": { "type": "string" }
+              }
+            }
+          }
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SignalDecl"
+          }
+        },
+        "coils": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CoilDecl"
+          }
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BlockDecl"
+          }
+        },
+        "networks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NetworkDecl"
+          }
+        },
+        "rungs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RungDecl"
+          }
+        },
+        "timers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TimerDecl"
+          }
+        },
+        "checkpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CheckpointDecl"
+          }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentDecl"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ToolDecl"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EventDecl"
+          }
+        },
+        "pipelines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PipelineDecl"
+          }
+        },
+        "objectives": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ObjectiveDecl"
+          },
+          "description": "Policy objectives that rules are intended to achieve"
+        }
+      }
+    }
+  },
+  "definitions": {
+    "SignalDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Signal name"
+        },
+        "parameters": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional parameters for parameterised signals"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Bool", "Time", "Text", "Float", "Int"],
+          "default": "Bool"
+        }
+      }
+    },
+    "CoilDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Coil name"
+        },
+        "parameters": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional parameters for parameterised coils"
+        },
+        "latching": {
+          "type": "boolean",
+          "description": "Whether coil is latching (maintains state) or non-latching",
+          "default": false
+        },
+        "critical": {
+          "type": "boolean",
+          "description": "Whether coil is safety-critical",
+          "default": false
+        }
+      }
+    },
+    "BlockDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Block name"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortDecl"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortDecl"
+          }
+        },
+        "internals": {
+          "type": "object",
+          "description": "Internal state declarations"
+        },
+        "implementation": {
+          "type": "string",
+          "description": "Implementation reference or inline code"
+        },
+        "effect": {
+          "$ref": "#/definitions/Effect"
+        }
+      }
+    },
+    "PortDecl": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "oneOf": [
+            {
+              "type": "string",
+              "description": "Type name (e.g., 'Bool', 'Numeric', 'Text')"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "Evidence" },
+                "inner": {
+                  "type": "string",
+                  "description": "Inner type (e.g., 'Numeric', 'Bool', 'Text')"
+                }
+              },
+              "required": ["kind", "inner"]
+            }
+          ]
+        }
+      }
+    },
+    "EvidenceType": {
+      "type": "object",
+      "required": ["value", "confidence", "source", "evidence_type"],
+      "properties": {
+        "value": {
+          "description": "The actual value (type depends on Evidence[T])"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "description": "Confidence level from 0.0 to 1.0"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["LLM", "OCR", "API", "user", "sensor"],
+          "description": "Source of the evidence"
+        },
+        "evidence_type": {
+          "type": "string",
+          "enum": ["numeric_estimate", "categorical", "text_extraction", "boolean_assertion"],
+          "description": "Type of evidence"
+        },
+        "disputed": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the evidence is disputed"
+        },
+        "verifiable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the evidence can be independently verified"
+        },
+        "permitted_use": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Permitted use classes (e.g., 'pre_assessment', 'final_decision')"
+        }
+      }
+    },
+    "NetworkDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Network name"
+        },
+        "blocks": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Block names used in this network"
+        },
+        "wires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WireDecl"
+          },
+          "description": "Dataflow connections"
+        },
+        "outputs": {
+          "type": "object",
+          "description": "Network output mappings"
+        }
+      }
+    },
+    "WireDecl": {
+      "type": "object",
+      "required": ["from", "to"],
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Source: signal name or block.port"
+        },
+        "to": {
+          "type": "string",
+          "description": "Target: coil name or block.port"
+        }
+      }
+    },
+    "RungDecl": {
+      "type": "object",
+      "required": ["name", "guard", "action"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Rung name"
+        },
+        "guard": {
+          "$ref": "#/definitions/GuardTree",
+          "description": "Guard expression"
+        },
+        "action": {
+          "$ref": "#/definitions/Action",
+          "description": "Action to take when guard is true"
+        }
+      }
+    },
+    "GuardTree": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "contact" },
+            "contact": {
+              "type": "string",
+              "enum": ["NO", "NC"]
+            },
+            "target": { "type": "string" }
+          },
+          "required": ["kind", "contact", "target"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "and" },
+            "left": { "$ref": "#/definitions/GuardTree" },
+            "right": { "$ref": "#/definitions/GuardTree" }
+          },
+          "required": ["kind", "left", "right"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "or" },
+            "left": { "$ref": "#/definitions/GuardTree" },
+            "right": { "$ref": "#/definitions/GuardTree" }
+          },
+          "required": ["kind", "left", "right"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "not" },
+            "child": { "$ref": "#/definitions/GuardTree" }
+          },
+          "required": ["kind", "child"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "true" }
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "false" }
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "evidence_property" },
+            "target": { "type": "string", "description": "Signal/coil name" },
+            "property": {
+              "type": "string",
+              "enum": ["confidence", "disputed", "verifiable", "source", "evidence_type"],
+              "description": "Evidence property to access"
+            },
+            "operator": {
+              "type": "string",
+              "enum": ["<", "<=", ">", ">=", "==", "!="],
+              "description": "Comparison operator (for numeric properties)"
+            },
+            "value": {
+              "description": "Value to compare against (type depends on property)"
+            }
+          },
+          "required": ["kind", "target", "property"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "evidence_value" },
+            "target": { "type": "string", "description": "Signal/coil name" },
+            "operator": {
+              "type": "string",
+              "enum": ["<", "<=", ">", ">=", "==", "!="],
+              "description": "Comparison operator"
+            },
+            "value": {
+              "description": "Value to compare against"
+            }
+          },
+          "required": ["kind", "target", "operator", "value"]
+        }
+      ]
+    },
+    "Action": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "energise" },
+            "coil": { "type": "string" },
+            "parameters": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "required": ["kind", "coil"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "de_energise" },
+            "coil": { "type": "string" },
+            "parameters": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "required": ["kind", "coil"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "run_network" },
+            "network": { "type": "string" },
+            "parameters": {
+              "type": "object"
+            }
+          },
+          "required": ["kind", "network"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "route_to" },
+            "target": { "type": "string" }
+          },
+          "required": ["kind", "target"]
+        }
+      ]
+    },
+    "TimerDecl": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Timer block name"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["TON", "TOF", "TP"],
+          "description": "Timer type: TON (Timer On Delay), TOF (Timer Off Delay), TP (Pulse)"
+        },
+        "preset": {
+          "type": "string",
+          "description": "Preset time value (e.g., '10s', '48h')"
+        },
+        "input": {
+          "type": "string",
+          "description": "Input signal name"
+        },
+        "output": {
+          "type": "string",
+          "description": "Output signal name (e.g., 'done')"
+        }
+      }
+    },
+    "CheckpointDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Checkpoint name"
+        },
+        "triggers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GuardTree"
+          },
+          "description": "Conditions that trigger this checkpoint"
+        },
+        "require": {
+          "type": "string",
+          "description": "What is required (e.g., 'human_review_for(decision_id)')"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Timeout period (e.g., '48h')"
+        },
+        "escalate_to": {
+          "type": "string",
+          "description": "Escalation target if timeout"
+        }
+      }
+    },
+    "AgentDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Agent name"
+        },
+        "profile": {
+          "type": "string",
+          "description": "Cognition profile (e.g., 'llm.medium')"
+        },
+        "trust_level": {
+          "type": "string",
+          "enum": ["bounded", "guarded", "open"],
+          "description": "Trust level"
+        },
+        "memory": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": ["task", "session", "project", "persistent"]
+            },
+            "retain_for": {
+              "type": "string",
+              "description": "Retention period (e.g., '24h', '7d')"
+            }
+          }
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "accepts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "yields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "governance": {
+          "type": "object",
+          "properties": {
+            "require_human_review_if": {
+              "type": "string",
+              "description": "Condition requiring human review"
+            }
+          }
+        }
+      }
+    },
+    "ToolDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Tool name (e.g., 'mcp.hansard')"
+        },
+        "uses_profile": {
+          "type": "string",
+          "description": "Usage profile"
+        },
+        "provides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "signature": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "EventDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Event name"
+        },
+        "payload": {
+          "type": "string",
+          "description": "Payload type"
+        },
+        "source": {
+          "type": "string",
+          "description": "Event source"
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["continuous", "discrete"],
+          "default": "continuous"
+        }
+      }
+    },
+    "PipelineDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Pipeline name"
+        },
+        "on": {
+          "type": "string",
+          "description": "Event that triggers this pipeline"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/StepDecl"
+          }
+        }
+      }
+    },
+    "StepDecl": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Step name"
+        },
+        "ensure": {
+          "type": "string",
+          "description": "Constraint to ensure"
+        },
+        "action": {
+          "type": "string",
+          "description": "Action to perform"
+        },
+        "if": {
+          "type": "string",
+          "description": "Conditional expression"
+        },
+        "then": {
+          "type": "string",
+          "description": "Action if condition is true"
+        },
+        "else": {
+          "type": "string",
+          "description": "Action if condition is false"
+        }
+      }
+    },
+    "Effect": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "Pure" }
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "IO" }
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "Agent" },
+            "profile": { "type": "string" }
+          },
+          "required": ["kind", "profile"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "MCP" },
+            "tool": { "type": "string" }
+          },
+          "required": ["kind", "tool"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "Ruleset" },
+            "ruleset": { "type": "string" }
+          },
+          "required": ["kind", "ruleset"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "Explain" }
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "Combined" },
+            "effects": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/Effect" }
+            }
+          },
+          "required": ["kind", "effects"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "Evaluate" }
+          },
+          "required": ["kind"]
+        }
+      ]
+    },
+    "ObjectiveDecl": {
+      "type": "object",
+      "required": ["id", "description", "target"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique objective identifier"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of the objective"
+        },
+        "linked_to": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Legal/policy references (e.g., 'EnvironmentalAct202X.Section42')"
+        },
+        "realised_by": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Rules, blocks, or coils that contribute to this objective"
+        },
+        "target": {
+          "$ref": "#/definitions/ObjectiveTarget"
+        },
+        "measurement_period": {
+          "type": "string",
+          "enum": ["daily", "weekly", "monthly", "quarterly", "annually"],
+          "description": "How frequently to evaluate this objective"
+        },
+        "evaluation_method": {
+          "type": "string",
+          "enum": ["direct_measurement", "evidence_based", "survey_analysis", "aggregated"],
+          "description": "Method used to evaluate the objective"
+        }
+      }
+    },
+    "ObjectiveTarget": {
+      "type": "object",
+      "required": ["metric", "threshold", "direction"],
+      "properties": {
+        "metric": {
+          "type": "string",
+          "description": "Metric name (e.g., 'average_processing_time')"
+        },
+        "threshold": {
+          "description": "Target threshold value (type depends on metric)"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["increase", "decrease", "maintain"],
+          "description": "Desired direction of change"
+        }
+      }
+    },
+    "EvaluationResult": {
+      "type": "object",
+      "required": ["objective_id", "outcome_value", "target_value", "achieved", "confidence", "timestamp"],
+      "properties": {
+        "objective_id": {
+          "type": "string",
+          "description": "ID of the objective being evaluated"
+        },
+        "outcome_value": {
+          "$ref": "#/definitions/EvidenceType",
+          "description": "Measured outcome value (evidence-typed)"
+        },
+        "target_value": {
+          "description": "Target threshold value"
+        },
+        "achieved": {
+          "type": "boolean",
+          "description": "Whether the objective was achieved"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "description": "Confidence in the evaluation (inherited from outcome evidence)"
+        },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/EvidenceType" },
+          "description": "Evidence used in the evaluation"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the evaluation was performed"
+        },
+        "period": {
+          "$ref": "#/definitions/TimeRange",
+          "description": "Time period covered by this evaluation"
+        },
+        "linked_rules": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Rules that contributed to this evaluation"
+        }
+      }
+    },
+    "TimeRange": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Start of the time range"
+        },
+        "end": {
+          "type": "string",
+          "format": "date-time",
+          "description": "End of the time range"
+        }
+      }
+    }
+  }
+}
+

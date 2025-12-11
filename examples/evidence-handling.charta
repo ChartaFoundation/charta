@@ -1,0 +1,248 @@
+module evidence_handling_example
+
+context: "Demonstrate deterministic collapse of probabilistic inputs from LLMs and OCR through evidence normalization and confidence-based gates."
+
+intent:
+  goal: "Extract income from documents, validate confidence, and make deterministic decisions based on evidence quality."
+
+constraints:
+  data_privacy:
+    jurisdiction: "AU"
+    pii_handling: "mask before model access"
+  quality:
+    min_confidence_for_auto_accept: 0.95
+    min_confidence_for_review: 0.80
+
+actors:
+  agent income_extractor
+  block NormalizeEvidence
+  block ConfidenceThreshold
+
+// Evidence-typed signals
+signal income_amount: Evidence[Numeric]
+signal address_match: Evidence[Bool]
+signal extracted_name: Evidence[Text]
+
+// Control signals
+signal document_received(document_id)
+signal system_ok
+signal governance_ok
+
+// Coils for deterministic outcomes
+coil accept_application(application_id)
+coil require_verification(application_id)
+coil escalate_to_human(application_id)
+coil use_income_value(application_id)
+coil use_income_with_review(application_id)
+
+// Agent for extraction (probabilistic)
+agent income_extractor:
+  profile: "llm.medium"
+  trust_level: "bounded"
+  memory:
+    scope: "task"
+    retain_for: "24h"
+  capabilities:
+    accepts: document(text)
+    yields: raw_income(Any)
+
+// Evidence normalization block
+block NormalizeEvidence:
+  inputs:
+    raw: Any
+    source: label
+    evidence_type: label
+    confidence: float  # Optional explicit confidence
+  outputs:
+    evidence: Evidence[T]
+  effect: Pure
+  implementation:
+    evidence = normalize(
+      raw,
+      source=source,
+      evidence_type=evidence_type,
+      confidence=confidence or infer_confidence(raw)
+    )
+
+// Confidence threshold checking block
+block ConfidenceThreshold:
+  inputs:
+    evidence: Evidence[T]
+    threshold: float
+  outputs:
+    meets_threshold: Bool
+    requires_verification: Bool
+  effect: Pure
+  implementation:
+    meets_threshold = evidence.confidence >= threshold
+    requires_verification = evidence.confidence < threshold
+
+// Network: Extract and normalize income
+network IncomeExtraction:
+  wires:
+    document -> income_extractor.document
+    income_extractor.raw_income -> NormalizeEvidence.raw
+    "LLM" -> NormalizeEvidence.source
+    "numeric_estimate" -> NormalizeEvidence.evidence_type
+  outputs:
+    income = NormalizeEvidence.evidence
+
+// Event: Document received
+event DocumentReceived:
+  payload: document(text)
+  source: "inbound_api"
+  frequency: "continuous"
+
+// Pipeline: Process document with evidence handling
+pipeline process_application:
+  on DocumentReceived as doc:
+    step extract_income:
+      raw = income_extractor(doc)
+      income = NormalizeEvidence(
+        raw=raw,
+        source="LLM",
+        evidence_type="numeric_estimate"
+      )
+    
+    step validate_confidence:
+      if income.confidence >= 0.95:
+        route_to "auto_accept"
+      else if income.confidence >= 0.80:
+        route_to "review_required"
+      else:
+        route_to "escalate_human"
+
+// Rungs: Deterministic collapse based on evidence properties
+
+// High confidence: auto-accept
+rung accept_high_confidence:
+  when NO document_received(application_id)
+    AND income_amount.confidence >= 0.95
+    AND NOT income_amount.disputed
+    AND "final_decision" in income_amount.permitted_use
+  then energise accept_application(application_id)
+  then energise use_income_value(application_id)
+
+// Medium confidence: require review
+rung require_review_medium_confidence:
+  when NO document_received(application_id)
+    AND income_amount.confidence >= 0.80
+    AND income_amount.confidence < 0.95
+  then energise require_verification(application_id)
+  then energise use_income_with_review(application_id)
+
+// Low confidence: escalate to human
+rung escalate_low_confidence:
+  when NO document_received(application_id)
+    AND income_amount.confidence < 0.80
+  then energise escalate_to_human(application_id)
+
+// Disputed evidence: always escalate
+rung escalate_disputed:
+  when NO document_received(application_id)
+    AND income_amount.disputed
+  then energise escalate_to_human(application_id)
+
+// Address matching with confidence threshold
+rung accept_address_if_confident:
+  when address_match.confidence > 0.90
+    AND NOT address_match.disputed
+  then energise accept_address_match
+else
+  require additional_verification
+
+// Contradiction handling
+signal income_evidence_1: Evidence[Numeric]
+signal income_evidence_2: Evidence[Numeric]
+
+rung handle_contradiction:
+  when contradictory(income_evidence_1, income_evidence_2)
+    AND abs(income_evidence_1.confidence - income_evidence_2.confidence) < 0.10
+  then escalate "contradictory_evidence"
+else
+  when income_evidence_1.confidence > income_evidence_2.confidence
+  then energise use_evidence_1
+else
+  energise use_evidence_2
+
+// Highest confidence resolution
+rung resolve_by_confidence:
+  when income_evidence_1.confidence - income_evidence_2.confidence > 0.10
+  then energise use_higher_confidence_evidence
+else
+  escalate "probability_gap_too_small"
+
+// Disambiguation requirement
+rung require_disambiguation:
+  when identity_confidence.value < 0.10  # Range too large
+  then halt "identity_ambiguous"
+  then require_disambiguation("range too large")
+
+// Governance interlock
+rung governance_interlock:
+  when NO system_ok AND NO governance_ok
+  then energise governance_ok
+  else de_energise governance_ok
+
+// Safety gate: no low-confidence evidence in final decisions
+rung safety_gate_final_decision:
+  when income_amount.confidence < 0.95
+    AND "final_decision" in income_amount.permitted_use
+  then de_energise allow_final_decision
+  then energise require_human_review
+
+// Explanation generation
+block MakeExplanation:
+  inputs:
+    evidence: Evidence[Numeric]
+    decision: Decision
+  outputs:
+    explanation: Explanation
+  effect: Explain
+  implementation:
+    explanation = generate_explanation(
+      evidence=evidence,
+      decision=decision,
+      confidence_threshold=0.95
+    )
+
+// Explanation gate
+signal explanation_available(decision_id)
+coil allow_notify_user(decision_id)
+
+rung explanation_gate:
+  when NO explanation_available(decision_id)
+  then de_energise allow_notify_user(decision_id)
+
+rung notify_ok:
+  when NO explanation_available(decision_id)
+    AND NO governance_ok
+  then energise allow_notify_user(decision_id)
+
+// HITL checkpoint for low confidence
+checkpoint LowConfidenceReview(application_id):
+  require: human_review_for(application_id)
+  triggers:
+    - income_amount.confidence < 0.80
+    - income_amount.disputed
+  timeout: 48h
+  escalate_to: "team_lead"
+
+// Budget and cost governance
+budget:
+  global:
+    max_monthly_cost: "$500"
+  per_unit:
+    extraction:
+      max_cost: "$0.01"
+      preferred_model: "llm.small"
+      fallback_model: "llm.tiny"
+
+policy cost_aware_execution:
+  when budget.per_unit.extraction.max_cost is exceeded:
+    prefer:
+      - "llm.tiny"
+      - "cached_extraction_if_recent(30d)"
+    require:
+      log_event "cost_ceiling_adjusted"
+

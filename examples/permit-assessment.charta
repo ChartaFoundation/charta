@@ -1,0 +1,286 @@
+module permit_application_assessment
+
+context: "Process environmental permit applications with automated assessment, human review for high-impact decisions, and appeal rights."
+
+intent:
+  goal: "Assess permit applications according to legal rules, route to appropriate decision-maker, ensure procedural compliance, and provide appeal mechanisms."
+
+constraints:
+  data_privacy:
+    jurisdiction: "AU"
+    pii_handling: "mask before model access"
+  quality:
+    min_precision: 0.90
+    min_recall: 0.85
+  cost:
+    max_cost_per_application: "$0.05"
+  governance:
+    require_human_review: true
+    appeal_window_days: 28
+
+actors:
+  block PermitAssessment
+  tool mcp.eligibility_rules
+  tool mcp.policy_engine
+
+// Signals from the world
+signal application_received(application_id)
+signal system_ok
+signal governance_ok
+signal data_complete(application_id)
+signal consent_provided(application_id)
+
+// Rule evaluation signals
+signal eligible_for_stream_A(application_id)
+signal must_request_further_info(application_id)
+signal decision_deadline_due(application_id)
+signal rights_affected(application_id)
+signal high_impact_decision(decision_id)
+
+// Coils controlling behaviour
+coil allow_assessment(application_id)
+coil run_ruleset_permitAssessment(application_id)
+coil send_info_request(application_id)
+coil start_assessment(application_id)
+coil human_review_required(decision_id)
+coil human_review_completed(decision_id)
+coil waiting_for_human(decision_id)
+coil escalation_required(decision_id)
+coil notify_applicant(decision_id)
+coil appeal_right_available(decision_id)
+coil appeal_received(decision_id)
+coil appeal_decided(decision_id)
+
+// Rules block
+block PermitAssessment:
+  inputs:
+    app: Application
+  outputs:
+    assessment: AssessmentDecision
+  effect: Ruleset["PermitRulesV5"]
+  implementation:
+    assessment = ruleset.evaluate(app)
+
+block EligibilityRules:
+  inputs:
+    app: Application
+  outputs:
+    outcome: EligibilityOutcome
+  effect: Ruleset["EnvAct.Part4.Div2"]
+  implementation:
+    outcome = ruleset.evaluate(app)
+
+// Network for permit flow
+network PermitFlow:
+  wires:
+    app -> PermitAssessment.Application
+    PermitAssessment.AssessmentDecision -> DecisionRouter.input
+  outputs:
+    decision = PermitAssessment.AssessmentDecision
+
+// Type definitions
+type Application:
+  id: text
+  applicant_data: ApplicantData
+  project_details: ProjectDetails
+  submitted_at: Time
+
+type AssessmentDecision:
+  id: DecisionId
+  application_id: text
+  outcome: label
+  legal_basis: list[LegalRef]
+  explanation_ref: ExplanationId
+
+type LegalRef:
+  act: text
+  section: text
+
+// Event declarations
+event ApplicationSubmitted:
+  payload: Application
+  source: "inbound_api"
+  frequency: "continuous"
+
+// Update eligibility signals from rules
+rung update_eligibility_signals:
+  when NO rules_evaluated(application_id)
+  then
+    if EligibilityRules.eligible:
+      energise eligible_for_stream_A(application_id)
+    if EligibilityRules.more_info_required:
+      energise must_request_further_info(application_id)
+
+// Require further information
+rung require_info:
+  when NO must_request_further_info(application_id)
+  then energise send_info_request(application_id)
+
+// Start assessment when ready
+rung start_assessment_if_ready:
+  when NO eligible_for_stream_A(application_id) 
+    AND NC must_request_further_info(application_id) 
+    AND NO governance_ok
+  then energise start_assessment(application_id)
+
+// Governance interlock
+signal compliance_ok
+signal pii_protected
+
+rung governance_interlock:
+  when NO compliance_ok AND NO pii_protected
+  then energise governance_ok
+  else de_energise governance_ok
+
+// Charta reacts to application event
+rung on_application_received:
+  when NO application_received(application_id)
+    AND NO system_ok
+    AND NO governance_ok
+    AND NO data_complete(application_id)
+    AND NO consent_provided(application_id)
+  then energise run_ruleset_permitAssessment(application_id)
+
+// Signal updates when assessment completes
+signal assessment_completed(decision_id)
+
+rung on_assessment_completed:
+  when NO assessment_completed(decision_id)
+  then
+    if AssessmentDecision.is_high_impact:
+      energise high_impact_decision(decision_id)
+
+// HITL checkpoint
+checkpoint DelegateReview(decision_id):
+  require: human_review_for(decision_id, role="SES Band 1")
+  timeout: 30d
+  escalate_to: "SES Band 2"
+
+// Human review state machine
+rung start_human_review:
+  when NO high_impact_decision(decision_id) 
+    AND NO decision_proposed(decision_id)
+  then energise human_review_required(decision_id)
+  then energise waiting_for_human(decision_id)
+
+signal human_decision(decision_id, outcome: label)
+
+rung complete_human_review:
+  when NO human_decision(decision_id, outcome) 
+    AND NO waiting_for_human(decision_id)
+  then energise human_review_completed(decision_id)
+  then de_energise waiting_for_human(decision_id)
+
+// Timer for review timeout
+block ReviewTimer:
+  inputs:
+    waiting_for_human: Bool
+  outputs:
+    expired: Bool
+  preset: 48h
+  type: TON
+
+rung escalate_if_timeout:
+  when NO ReviewTimer.expired(decision_id) 
+    AND NO waiting_for_human(decision_id)
+  then energise escalation_required(decision_id)
+
+// Decision lifecycle
+coil decision_proposed(decision_id)
+coil decision_active(decision_id)
+coil decision_overridden(decision_id)
+
+rung propose_decision:
+  when NO new_decision(decision_id)
+  then energise decision_proposed(decision_id)
+
+rung activate_decision:
+  when NO decision_proposed(decision_id) 
+    AND NC contest_window_open(decision_id)
+    AND NO human_review_completed(decision_id)
+  then energise decision_active(decision_id)
+
+rung mark_overridden:
+  when NO override_applied(decision_id)
+  then energise decision_overridden(decision_id)
+  then de_energise decision_active(decision_id)
+
+// Finalise and notify
+rung finalise_decision:
+  when NO human_review_completed(decision_id)
+    AND NO explanation_available(decision_id)
+    AND NO governance_ok
+  then energise decision_active(decision_id)
+  then energise notify_applicant(decision_id)
+
+// Appeal rights
+rung open_appeal_window:
+  when NO high_impact_decision(decision_id)
+  then energise appeal_right_available(decision_id)
+  start_timer AppealTimer(decision_id, preset=28d)
+
+rung close_appeal_window:
+  when NO AppealTimer.expired(decision_id)
+  then de_energise appeal_right_available(decision_id)
+
+// Explainability with legal provenance
+block MakeExplanation:
+  inputs:
+    decision: AssessmentDecision
+    legal_basis: list[LegalRef]
+    inputs_used: Application
+  outputs:
+    explanation: Explanation
+  effect: Explain
+  implementation:
+    explanation = generate_explanation(decision, legal_basis, inputs_used)
+
+// Explanation gate
+signal explanation_available(decision_id)
+
+rung explanation_gate:
+  when NO explanation_available(decision_id)
+  then de_energise allow_notify_user(decision_id)
+
+coil allow_notify_user(decision_id)
+
+rung notify_ok:
+  when NO explanation_available(decision_id) 
+    AND NO governance_ok
+  then energise allow_notify_user(decision_id)
+
+// Contestability
+signal contest_window_open(decision_id)
+signal contest_raised(contest_id)
+signal override_applied(decision_id)
+
+coil contest_right_respected(decision_id)
+
+rung contest_right_gate:
+  when NO high_impact_decision(decision_id) 
+    AND NO contest_window_open(decision_id)
+  then de_energise contest_right_respected(decision_id)
+
+rung contest_right_ok:
+  when NO high_impact_decision(decision_id) 
+    AND NO contest_window_open(decision_id)
+  then energise contest_right_respected(decision_id)
+
+// Cost governance
+budget:
+  global:
+    max_monthly_cost: "$1000"
+  per_unit:
+    application:
+      max_cost: "$0.05"
+      preferred_model: "llm.medium"
+      fallback_model: "llm.small"
+
+policy cost_aware_execution:
+  when budget.per_unit.application.max_cost is exceeded:
+    prefer:
+      - "llm.small"
+      - "cached_assessment_if_recent(7d)"
+    require:
+      log_event "cost_ceiling_adjusted"
+

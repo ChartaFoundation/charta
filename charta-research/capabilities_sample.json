@@ -1,0 +1,53 @@
+[
+  {
+    "uid": "CAPa143",
+    "entity_type": "capability",
+    "title": "web-content-management-individual",
+    "url": "https://architecture.digital.gov.au/capability/web-content-management-individual",
+    "mandate": null,
+    "status": null,
+    "lead_agency": null,
+    "description": null,
+    "definition": null,
+    "purpose": null,
+    "objectives": null,
+    "content": {},
+    "crawled_at": "2025-12-06T03:30:51.448367",
+    "updated_at": "2025-12-06T03:30:51.448390",
+    "capability_number": 143
+  },
+  {
+    "uid": "CAP5ed0",
+    "entity_type": "capability",
+    "title": "network-security",
+    "url": "https://architecture.digital.gov.au/capability/network-security",
+    "mandate": null,
+    "status": null,
+    "lead_agency": null,
+    "description": null,
+    "definition": null,
+    "purpose": null,
+    "objectives": null,
+    "content": {},
+    "crawled_at": "2025-12-06T03:30:52.211984",
+    "updated_at": "2025-12-06T03:30:52.211992",
+    "capability_number": 5
+  },
+  {
+    "uid": "CAPe048",
+    "entity_type": "capability",
+    "title": "business-intelligence-analytics",
+    "url": "https://architecture.digital.gov.au/capability/business-intelligence-analytics",
+    "mandate": null,
+    "status": null,
+    "lead_agency": null,
+    "description": null,
+    "definition": null,
+    "purpose": null,
+    "objectives": null,
+    "content": {},
+    "crawled_at": "2025-12-06T03:30:52.534300",
+    "updated_at": "2025-12-06T03:30:52.534303",
+    "capability_number": 48
+  }
+]
